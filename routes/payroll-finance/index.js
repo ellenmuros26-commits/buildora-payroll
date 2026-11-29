@@ -123,6 +123,14 @@ const post = (url, roles, permission, handler) => {
   );
 };
 
+const put = (url, roles, permission, handler) => {
+  return api.put(
+    url,
+    permit(roles, permission),
+    wrap(handler)
+  );
+};
+
 const patch = (url, roles, permission, handler) => {
   return api.patch(
     url,
@@ -166,6 +174,20 @@ post(
   [PO],
   "payroll.manage",
   payroll.createPeriod
+);
+
+put(
+  "/periods/:id",
+  [PO],
+  "payroll.manage",
+  payroll.updatePeriod
+);
+
+del(
+  "/periods/:id",
+  [PO],
+  "payroll.manage",
+  payroll.deletePeriod
 );
 
 // ========================================
@@ -248,11 +270,39 @@ post(
   rates.createRate
 );
 
+put(
+  "/rates/:id",
+  [PO],
+  "payroll.manage",
+  rates.updateRate
+);
+
 patch(
   "/rates/:id/close",
   [PO],
   "payroll.manage",
   rates.closeRate
+);
+
+patch(
+  "/rates/:id/reopen",
+  [PO],
+  "payroll.manage",
+  rates.reopenRate
+);
+
+patch(
+  "/rates/:id/archive",
+  [PO],
+  "payroll.manage",
+  rates.archiveRate
+);
+
+patch(
+  "/rates/:id/restore",
+  [PO],
+  "payroll.manage",
+  rates.restoreRate
 );
 
 // ========================================

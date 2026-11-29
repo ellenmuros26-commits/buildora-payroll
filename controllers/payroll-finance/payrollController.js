@@ -65,7 +65,8 @@ async function calculatePay(
   // Find a single pay rate covering the entire payroll period.
   const rates = await rows(
     "SELECT * FROM worker_pay_rates " +
-    "WHERE worker_id = :workerId AND effective_date <= :startDate " +
+    "WHERE worker_id = :workerId AND is_archived = 0 " +
+    "AND effective_date <= :startDate " +
     "AND (end_date IS NULL OR end_date >= :endDate) " +
     "ORDER BY effective_date DESC, id DESC",
     {
@@ -261,6 +262,150 @@ export async function createPeriod(req, res) {
   });
 
   return ok(res, created, 201);
+}
+
+export async function updatePeriod(req, res) {
+  const id = positiveId(req.params.id);
+  const b = req.body || {};
+
+  const periodName = str(
+    b.period_name,
+    "Period name",
+    100
+  );
+
+  const startDate = dateOnly(
+    b.start_date,
+    "Start date"
+  );
+
+  const endDate = dateOnly(
+    b.end_date,
+    "End date"
+  );
+
+  const paymentDate = dateOnly(
+    b.payment_date,
+    "Payment date",
+    true
+  );
+
+  check(
+    startDate <= endDate,
+    "End date cannot be before start date"
+  );
+
+  check(
+    !paymentDate || paymentDate >= endDate,
+    "Payment date cannot be before end date"
+  );
+
+  const updated = await atomic(async (tx) => {
+    const period = await getPeriod(id, tx, true);
+
+    check(
+      period.period_status === "Open",
+      "Only Open payroll periods can be edited",
+      409
+    );
+
+    const records = await one(
+      "SELECT COUNT(*) AS total FROM payroll_records " +
+      "WHERE payroll_period_id = :id",
+      { id },
+      tx
+    );
+
+    check(
+      Number(records.total) === 0,
+      "Payroll periods with payroll records cannot be edited",
+      409
+    );
+
+    const overlap = await one(
+      "SELECT id FROM payroll_periods " +
+      "WHERE id <> :id AND start_date <= :endDate " +
+      "AND end_date >= :startDate LIMIT 1",
+      {
+        id,
+        startDate,
+        endDate
+      },
+      tx
+    );
+
+    check(
+      !overlap,
+      "A payroll period overlaps these dates",
+      409
+    );
+
+    await run(
+      "UPDATE payroll_periods SET period_name = :periodName, " +
+      "start_date = :startDate, end_date = :endDate, " +
+      "payment_date = :paymentDate WHERE id = :id",
+      {
+        id,
+        periodName,
+        startDate,
+        endDate,
+        paymentDate
+      },
+      tx
+    );
+
+    await audit(
+      req.user.id,
+      "period.update",
+      id,
+      "Payroll period " + startDate + " to " + endDate,
+      tx
+    );
+
+    return { id };
+  });
+
+  return ok(res, updated);
+}
+
+export async function deletePeriod(req, res) {
+  const id = positiveId(req.params.id);
+
+  const deleted = await atomic(async (tx) => {
+    const period = await getPeriod(id, tx, true);
+
+    const records = await one(
+      "SELECT COUNT(*) AS total FROM payroll_records " +
+      "WHERE payroll_period_id = :id",
+      { id },
+      tx
+    );
+
+    check(
+      period.period_status === "Open" &&
+      Number(records.total) === 0,
+      "Only Open periods with no payroll records can be deleted.",
+      409
+    );
+
+    await run(
+      "DELETE FROM payroll_periods WHERE id = :id",
+      { id },
+      tx
+    );
+
+    await audit(
+      req.user.id,
+      "period.delete",
+      id,
+      "Payroll period " + period.start_date + " to " + period.end_date,
+      tx
+    );
+
+    return { id };
+  });
+
+  return ok(res, deleted);
 }
 
 // ========================================

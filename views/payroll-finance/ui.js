@@ -55,6 +55,8 @@
     search: "",
     modalAction: null,
     modalRecord: null,
+    confirmCallback: null,
+    archivedRates: false,
     printRecord: null
   };
 
@@ -257,7 +259,12 @@
 
     try {
       const results = await Promise.all(
-        DATASETS[page].map(async key => [key, await api("/" + key)])
+        DATASETS[page].map(async key => [
+          key,
+          await api(key === "rates"
+            ? "/rates?archived=" + (state.archivedRates ? "1" : "0")
+            : "/" + key)
+        ])
       );
       for (const [key, value] of results) state.data[key] = value;
       render();
@@ -368,24 +375,58 @@
     );
   }
 
+  function ratesPage() {
+    const archived = state.archivedRates;
+    const tabs = "<div class='flex flex-wrap gap-2 mb-4'>" +
+      button("Pay Rates", "show-active-rates", "", !archived) +
+      button("Archived", "show-archived-rates", "", archived) +
+      "</div>";
+
+    return tabs + panel("Worker Pay Rates", table(
+      ["Worker", "Type", "Rate", "Effective", "End Date", "Action"],
+      data("rates"),
+      r => {
+        let actions;
+        if (archived) {
+          actions = button("Restore", "restore-rate", r.id);
+        } else {
+          actions = button("Edit", "edit-rate", r.id) +
+            (r.end_date
+              ? button("Reopen Rate", "reopen-rate", r.id)
+              : button("Close Rate", "close-rate", r.id)) +
+            button("Archive", "archive-rate", r.id);
+        }
+
+        return [
+          "<strong>" + esc(r.worker_name) + "</strong>",
+          badge(r.pay_type),
+          money(r.pay_rate),
+          date(r.effective_date),
+          date(r.end_date),
+          "<div class='flex flex-wrap gap-1'>" + actions + "</div>"
+        ];
+      }
+    ));
+  }
+
   function pageContent() {
     switch (state.page) {
       case "dashboard": return dashboardView();
       case "periods":
         return panel("Payroll Periods", table(
-          ["Period", "Start", "End", "Payment Date", "Status", "Records"], data("periods"),
+          ["Period", "Start", "End", "Payment Date", "Status", "Records", "Action"], data("periods"),
           r => ["<strong>" + esc(r.period_name) + "</strong>", date(r.start_date),
-            date(r.end_date), date(r.payment_date), badge(r.period_status), esc(r.record_count)]
+            date(r.end_date), date(r.payment_date), badge(r.period_status), esc(r.record_count),
+            role === "officer" && ["Open", "Processing"].includes(r.period_status)
+              ? button("Edit", "edit-period", r.id) +
+                (r.period_status === "Open"
+                  ? " " + button("Delete", "delete-period", r.id)
+                  : "")
+              : "—"]
         ));
       case "payroll": return panel("Payroll Processing", payrollTable());
       case "review": return panel("Payroll Review Queue", payrollTable(true));
-      case "rates":
-        return panel("Worker Pay Rates", table(
-          ["Worker", "Type", "Rate", "Effective", "End Date", "Action"], data("rates"),
-          r => ["<strong>" + esc(r.worker_name) + "</strong>", badge(r.pay_type),
-            money(r.pay_rate), date(r.effective_date), date(r.end_date),
-            r.end_date ? "—" : button("Close Rate", "close-rate", r.id)]
-        ));
+      case "rates": return ratesPage();
       case "payments":
         return panel("Recorded Payments", table(
           ["Reference", "Worker", "Period", "Amount", "Method", "Date", "Status"], data("payments"),
@@ -502,12 +543,22 @@
           input("start_date", "Start Date", "date") +
           input("end_date", "End Date", "date") +
           input("payment_date", "Scheduled Payment Date", "date", "", false);
+      case "edit-period":
+        return input("period_name", "Period Name", "text", record.period_name || "") +
+          input("start_date", "Start Date", "date", String(record.start_date || "").slice(0, 10)) +
+          input("end_date", "End Date", "date", String(record.end_date || "").slice(0, 10)) +
+          input("payment_date", "Scheduled Payment Date", "date", String(record.payment_date || "").slice(0, 10), false);
       case "new-rate":
         return select("worker_id", "Worker", workerOptions()) +
           select("pay_type", "Pay Type", [["Hourly", "Hourly"], ["Daily", "Daily"], ["Monthly", "Monthly"]]) +
           input("pay_rate", "Pay Rate (PHP)", "number") +
           input("effective_date", "Effective Date", "date") +
           input("end_date", "End Date", "date", "", false);
+      case "edit-rate":
+        return select("pay_type", "Pay Type", [["Hourly", "Hourly"], ["Daily", "Daily"], ["Monthly", "Monthly"]], record.pay_type || "") +
+          input("pay_rate", "Pay Rate (PHP)", "number", record.pay_rate ?? "") +
+          input("effective_date", "Effective Date", "date", String(record.effective_date || "").slice(0, 10)) +
+          input("end_date", "End Date", "date", String(record.end_date || "").slice(0, 10), false);
       case "close-rate":
         return input("end_date", "Close Rate On", "date");
       case "generate":
@@ -536,6 +587,20 @@
     }
   }
 
+  function showFormError(message) {
+    const element = $("modalError");
+    if (!element) return;
+    element.textContent = message;
+    element.hidden = false;
+  }
+
+  function clearFormError() {
+    const element = $("modalError");
+    if (!element) return;
+    element.textContent = "";
+    element.hidden = true;
+  }
+
   async function openForm(action, record = {}) {
     const required = {
       "new-rate": ["workers"],
@@ -545,6 +610,7 @@
     await ensureData(required[action] || []);
     state.modalAction = action;
     state.modalRecord = record;
+    clearFormError();
     $("modalTitle").textContent = action.replace(/-/g, " ").replace(/\b\w/g, c => c.toUpperCase());
     $("modalFields").innerHTML = formFields(action, record);
     $("saveModal").hidden = false;
@@ -554,6 +620,7 @@
   function showDetails(title, html) {
     state.modalAction = null;
     state.modalRecord = null;
+    clearFormError();
     $("modalTitle").textContent = title;
     $("modalFields").innerHTML = "<div class='col-span-full space-y-3 text-sm'>" + html + "</div>";
     $("saveModal").hidden = true;
@@ -563,11 +630,45 @@
   function closeModal() {
     state.modalAction = null;
     state.modalRecord = null;
+    clearFormError();
     if ($("modal")) $("modal").hidden = true;
+  }
+
+  function openConfirmation(message, callback) {
+    state.confirmCallback = callback;
+    $("confirmationMessage").textContent = message;
+    $("confirmationModal").hidden = false;
+    $("confirmActionButton").disabled = false;
+  }
+
+  function closeConfirmation() {
+    state.confirmCallback = null;
+    if ($("confirmationModal")) $("confirmationModal").hidden = true;
+  }
+
+  async function confirmPendingAction() {
+    const callback = state.confirmCallback;
+    if (!callback) return;
+    closeConfirmation();
+    try {
+      await callback();
+    } catch (error) {
+      toast(error.message, true);
+    }
+  }
+
+  function confirmRateAction(message, path, successMessage) {
+    openConfirmation(message, async () => {
+      await api(path, "PATCH");
+      toast(successMessage);
+      await loadPage();
+    });
   }
 
   async function saveForm(event) {
     event.preventDefault();
+    if (state.confirmCallback) return;
+    clearFormError();
     const action = state.modalAction;
     const record = state.modalRecord || {};
     const body = Object.fromEntries(new FormData(event.currentTarget));
@@ -576,12 +677,35 @@
 
     switch (action) {
       case "new-period":
+        if (body.end_date < body.start_date) {
+          showFormError("End date must be after start date");
+          return;
+        }
         path = "/periods";
+        body.payment_date ||= null;
+        break;
+      case "edit-period":
+        if (body.end_date < body.start_date) {
+          showFormError("End date must be after start date");
+          return;
+        }
+        path = "/periods/" + record.id;
+        method = "PUT";
         body.payment_date ||= null;
         break;
       case "new-rate":
         path = "/rates";
         body.worker_id = Number(body.worker_id);
+        body.pay_rate = Number(body.pay_rate);
+        body.end_date ||= null;
+        break;
+      case "edit-rate":
+        if (body.end_date && body.end_date < body.effective_date) {
+          showFormError("End date must be after effective date");
+          return;
+        }
+        path = "/rates/" + record.id;
+        method = "PUT";
         body.pay_rate = Number(body.pay_rate);
         body.end_date ||= null;
         break;
@@ -605,22 +729,47 @@
         body.payment_amount = Number(body.payment_amount);
         break;
       default:
-        toast("Unsupported form action", true);
+        showFormError("Unsupported form action");
         return;
     }
 
-    const submit = $("saveModal");
-    submit.disabled = true;
-    try {
-      await api(path, method, body);
-      closeModal();
-      toast("Saved successfully");
-      await loadPage();
-    } catch (error) {
-      toast(error.message, true);
-    } finally {
-      submit.disabled = false;
+    const save = async () => {
+      const submit = $("saveModal");
+      submit.disabled = true;
+      try {
+        await api(path, method, body);
+        closeModal();
+        toast("Saved successfully");
+        await loadPage();
+      } catch (error) {
+        showFormError(error.message);
+      } finally {
+        submit.disabled = false;
+      }
+    };
+
+    if (action === "new-rate") {
+      return openConfirmation(
+        "Are you sure you want to set this pay rate?",
+        save
+      );
     }
+
+    if (action === "edit-rate") {
+      return openConfirmation(
+        "Are you sure you want to save these pay rate changes?",
+        save
+      );
+    }
+
+    if (action === "close-rate") {
+      return openConfirmation(
+        "Are you sure you want to close this pay rate?",
+        save
+      );
+    }
+
+    return save();
   }
 
   async function showPayroll(id) {
@@ -754,6 +903,14 @@
       if (action === "print-payslip") return printPayslip();
       if (action === "go-review") return loadPage("review");
       if (action === "go-attendance") return loadPage("attendance");
+      if (action === "show-active-rates") {
+        state.archivedRates = false;
+        return loadPage("rates");
+      }
+      if (action === "show-archived-rates") {
+        state.archivedRates = true;
+        return loadPage("rates");
+      }
       if (action === "details") return showPayroll(id);
       if (action === "view-payslip") return showPayslip(id);
 
@@ -762,6 +919,33 @@
         await api("/payroll/items/" + id, "DELETE");
         closeModal();
         toast("Payroll item removed");
+        return loadPage();
+      }
+      if (action === "archive-rate") {
+        return confirmRateAction(
+          "Are you sure you want to archive this pay rate?",
+          "/rates/" + id + "/archive",
+          "Pay rate archived"
+        );
+      }
+      if (action === "restore-rate") {
+        return confirmRateAction(
+          "Are you sure you want to restore this pay rate?",
+          "/rates/" + id + "/restore",
+          "Pay rate restored"
+        );
+      }
+      if (action === "reopen-rate") {
+        return confirmRateAction(
+          "Are you sure you want to reopen this pay rate?",
+          "/rates/" + id + "/reopen",
+          "Pay rate reopened"
+        );
+      }
+      if (action === "delete-period") {
+        if (!confirm("Delete this payroll period? This cannot be undone.")) return;
+        await api("/periods/" + id, "DELETE");
+        toast("Payroll period deleted");
         return loadPage();
       }
       if (action === "submit-payroll") {
@@ -784,13 +968,152 @@
       }
 
       const record = action === "new-item" ? find("payroll", id)
+        : action === "edit-period" ? find("periods", id)
+        : action === "edit-rate" ? find("rates", id)
         : action === "close-rate" ? find("rates", id)
           : action === "payment" ? find("payroll", id)
             : null;
-      return openForm(action, record || {});
+      return await openForm(action, record || {});
     } catch (error) {
       toast(error.message, true);
     }
+  }
+
+  const WATCH = {
+    officer: [
+      ["attendance", "New verified attendance record", "attendance"],
+      ["workers", "New worker record", "workers"]
+    ],
+    finance: [
+      ["budgets", "New project budget", "budgets"],
+      ["expenses", "New project expense", "expenses"]
+    ],
+    hr: [
+      ["workers", "New worker record", "workers"],
+      ["attendance", "New attendance record", "attendance"]
+    ]
+  }[role] || [];
+
+  const alertState = { ready: false, busy: false, counts: {}, approved: 0, feed: [], watch: {}, shown: [] };
+
+  function alertList() {
+    const stats = state.data.dashboard?.stats || {};
+    const list = [];
+    if (role === "finance" && Number(stats.pending_approval) > 0) {
+      list.push({
+        key: "pending_approval",
+        count: Number(stats.pending_approval),
+        text: stats.pending_approval + " payroll records awaiting review",
+        page: "review"
+      });
+    }
+    if (role === "hr" && Number(stats.pending_attendance) > 0) {
+      list.push({
+        key: "pending_attendance",
+        count: Number(stats.pending_attendance),
+        text: stats.pending_attendance + " attendance records pending Workforce verification",
+        page: "attendance"
+      });
+    }
+    if (role === "officer" && alertState.approved > 0) {
+      list.push({
+        key: "approved_payroll",
+        count: alertState.approved,
+        text: alertState.approved + " approved payroll ready for payment",
+        page: "payroll"
+      });
+    }
+    return list;
+  }
+
+  function updateNotifications() {
+    const list = alertList().concat(alertState.feed);
+    if (!$("notificationCount")) return;
+    $("notificationCount").textContent = list.length;
+    $("notificationCount").hidden = list.length === 0;
+    alertState.shown = list;
+    $("notificationList").innerHTML = list.length
+      ? list.map((item, index) =>
+        "<button type='button' data-alert='" + index + "' class='block w-full text-left p-3 border-b text-xs hover:bg-[#faf9f7] transition-colors'>" +
+        esc(item.text) + "</button>"
+      ).join("")
+      : "<p class='p-3 text-xs text-slate-500'>No new alerts.</p>";
+  }
+
+  function popup(message, page) {
+    const old = $("alertPopup");
+    if (old) old.remove();
+    const element = document.createElement("button");
+    element.id = "alertPopup";
+    element.type = "button";
+    element.className = "fixed top-5 right-5 z-[130] max-w-sm text-left text-sm p-4 rounded-lg shadow-lg bg-[#26343e] text-white border-l-4 border-[#efb600]";
+    element.innerHTML = "<strong class='block'>New notification</strong><span class='block text-xs text-slate-300 mt-1'>" + esc(message) + "</span>";
+    element.onclick = () => {
+      element.remove();
+      loadPage(page);
+    };
+    document.body.appendChild(element);
+    setTimeout(() => element.remove(), 8000);
+  }
+
+  async function pollAlerts() {
+    if (document.hidden || alertState.busy) return;
+    alertState.busy = true;
+    try {
+      if (role === "officer") {
+        const payroll = await api("/payroll");
+        alertState.approved = payroll.filter(record => record.payroll_status === "Approved").length;
+      } else {
+        state.data.dashboard = await api("/dashboard");
+      }
+      const list = alertList();
+      let arrived = false;
+      for (const item of list) {
+        const previous = alertState.ready ? (alertState.counts[item.key] || 0) : item.count;
+        if (item.count > previous) {
+          arrived = true;
+          popup(item.text, item.page);
+        }
+      }
+      alertState.counts = Object.fromEntries(list.map(item => [item.key, item.count]));
+      alertState.ready = true;
+      const watched = await Promise.all(WATCH.map(async item => {
+        try {
+          return (await api("/" + item[0])).length;
+        } catch (error) {
+          return null;
+        }
+      }));
+      const changedPages = new Set();
+      WATCH.forEach((item, index) => {
+        const total = watched[index];
+        if (total === null) return;
+        const previous = alertState.watch[item[0]];
+        alertState.watch[item[0]] = total;
+        if (previous === undefined || total <= previous) return;
+        const text = item[1] + " (+" + (total - previous) + ")";
+        alertState.feed.unshift({ text, page: item[2] });
+        popup(text, item[2]);
+        changedPages.add(item[2]);
+      });
+      updateNotifications();
+      const refreshNeeded = (arrived && ["review", "attendance", "payroll"].includes(state.page)) || changedPages.has(state.page);
+      if (refreshNeeded && $("modal").hidden) {
+        loadPage();
+      } else if (state.page === "dashboard" && $("modal").hidden && role !== "officer") {
+        $("content").innerHTML = pageContent();
+      }
+    } catch (error) {
+      return;
+    } finally {
+      alertState.busy = false;
+    }
+  }
+
+  function startAlerts() {
+    if (role === "worker") return;
+    pollAlerts();
+    setInterval(pollAlerts, 3000);
   }
 
   function render() {
@@ -808,26 +1131,17 @@
       element.classList.toggle("border-transparent", !selected);
     });
 
-    const actions = PAGE_ACTIONS[role][state.page] || [];
+    const actions =
+      state.page === "rates" && state.archivedRates
+        ? []
+        : PAGE_ACTIONS[role][state.page] || [];
     $("pageActions").innerHTML = actions.map(item =>
       button(item[0], item[1], "", true)
     ).join("");
     $("toolbar").hidden = state.page === "dashboard";
     $("content").innerHTML = pageContent();
 
-    const stats = state.data.dashboard?.stats || {};
-    const notifications = [];
-    if (role === "finance" && Number(stats.pending_approval) > 0) {
-      notifications.push(stats.pending_approval + " payroll records awaiting review");
-    }
-    if (role === "hr" && Number(stats.pending_attendance) > 0) {
-      notifications.push(stats.pending_attendance + " attendance records pending Workforce verification");
-    }
-    $("notificationCount").textContent = notifications.length;
-    $("notificationCount").hidden = notifications.length === 0;
-    $("notificationList").innerHTML = notifications.length
-      ? notifications.map(text => "<p class='p-3 border-b text-xs'>" + esc(text) + "</p>").join("")
-      : "<p class='p-3 text-xs text-slate-500'>No new alerts.</p>";
+    updateNotifications();
   }
 
   function shell() {
@@ -869,10 +1183,19 @@
       "<header class='flex items-center justify-between px-6 py-5 border-b'><h2 id='modalTitle' class='text-lg font-bold'></h2>" +
       "<button type='button' id='closeModal' aria-label='Close' class='text-2xl text-slate-500 hover:text-slate-800'>×</button></header>" +
       "<form id='modalForm'><div id='modalFields' class='grid md:grid-cols-2 gap-4 p-6'></div>" +
+      "<div id='modalError' role='alert' hidden class='mx-6 mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700'></div>" +
       "<footer class='flex justify-end gap-2 px-6 pb-6'>" +
       "<button type='button' id='cancelModal' class='border border-[#d7d5cf] rounded-lg px-4 py-2 text-sm hover:bg-[#f1efea]'>Close</button>" +
       "<button type='submit' id='saveModal' class='bg-[#efb600] hover:bg-[#d9a400] rounded-lg px-5 py-2 text-sm font-bold'>Save</button>" +
-      "</footer></form></div></div><div id='toast' hidden></div>";
+      "</footer></form></div></div>" +
+      "<div id='confirmationModal' hidden class='fixed inset-0 z-[110] bg-[#14202a]/70 overflow-auto p-4 md:p-10'>" +
+      "<div role='alertdialog' aria-modal='true' aria-labelledby='confirmationTitle' aria-describedby='confirmationMessage' class='max-w-md mx-auto mt-12 bg-white border border-[#e1ded8] rounded-xl shadow-xl overflow-hidden'>" +
+      "<header class='bg-[#26343e] text-white px-6 py-4 border-b-4 border-[#efb600]'><h2 id='confirmationTitle' class='text-lg font-bold'>Confirm action</h2></header>" +
+      "<p id='confirmationMessage' class='px-6 py-6 text-sm text-[#26343e]'></p>" +
+      "<footer class='flex justify-end gap-2 px-6 pb-6'>" +
+      "<button type='button' id='cancelConfirmation' class='border border-[#d7d5cf] rounded-lg px-4 py-2 text-sm hover:bg-[#f1efea]'>Cancel</button>" +
+      "<button type='button' id='confirmActionButton' class='bg-[#efb600] hover:bg-[#d9a400] rounded-lg px-5 py-2 text-sm font-bold'>Confirm</button>" +
+      "</footer></div></div><div id='toast' hidden></div>";
 
     $("menu").onclick = () => {
       $("sidebar").classList.remove("-translate-x-full");
@@ -884,10 +1207,26 @@
     };
     $("bell").onclick = () => {
       $("notificationPopover").hidden = !$("notificationPopover").hidden;
+      if ($("notificationPopover").hidden) {
+        alertState.feed = [];
+        updateNotifications();
+      }
+    };
+    $("notificationList").onclick = event => {
+      const target = event.target.closest("[data-alert]");
+      if (!target) return;
+      const item = alertState.shown[Number(target.dataset.alert)];
+      if (!item) return;
+      alertState.feed = alertState.feed.filter(entry => entry !== item);
+      $("notificationPopover").hidden = true;
+      updateNotifications();
+      loadPage(item.page);
     };
     $("closeModal").onclick = closeModal;
     $("cancelModal").onclick = closeModal;
     $("modalForm").onsubmit = saveForm;
+    $("cancelConfirmation").onclick = closeConfirmation;
+    $("confirmActionButton").onclick = confirmPendingAction;
     $("search").oninput = event => {
       state.search = event.target.value;
       $("content").innerHTML = pageContent();
@@ -913,7 +1252,8 @@
     });
     document.addEventListener("keydown", event => {
       if (event.key === "Escape") {
-        closeModal();
+        if (!$("confirmationModal").hidden) closeConfirmation();
+        else closeModal();
         $("notificationPopover").hidden = true;
       }
     });
@@ -937,6 +1277,7 @@
       }
       shell();
       await loadPage();
+      startAlerts();
     } catch (error) {
       $("app").innerHTML = "<div class='max-w-lg mx-auto mt-20 bg-white border p-8'>" +
         "<h2 class='font-bold text-xl'>Unable to load BUILDORA</h2>" +
